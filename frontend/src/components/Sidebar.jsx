@@ -2,7 +2,7 @@ import React from "react";
 import {
   Sparkles,
   BarChart2,
-  History,
+  // History,
   LogOut,
   X,
   Settings2,
@@ -96,14 +96,14 @@ const MENU_GROUPS = [
         icon: Users,
         match: (p) => p.startsWith("/admin/users"),
       },
-      {
-        to: "/history",
-        label: "Log Riwayat",
-        icon: History,
-        match: (p, s) =>
-          p === "/history" ||
-          (/^\/(batch|detail|courses)\//.test(p) && readAsal(s).from === "history"),
-      },
+      // {
+      //   to: "/history",
+      //   label: "Log Riwayat",
+      //   icon: History,
+      //   match: (p, s) =>
+      //     p === "/history" ||
+      //     (/^\/(batch|detail|courses)\//.test(p) && readAsal(s).from === "history"),
+      // },
     ],
   },
 ];
