@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Log aplikasi Sisip.
+# Pakai: sudo sisip-logs              -> 200 baris terakhir backend + frontend, lalu ikuti (Ctrl+C keluar)
+#        sudo sisip-logs backend      -> hanya backend
+#        sudo sisip-logs nginx        -> log Nginx host (error + access)
+set -Eeuo pipefail
+# shellcheck source=../lib/common.sh
+. /usr/local/lib/sisip/common.sh
+butuh_root
+muat_conf
+
+case ${1-} in
+    nginx) exec tail -n 100 -f /var/log/nginx/error.log /var/log/nginx/access.log ;;
+    '')    exec docker compose -f "$APP_DIR/docker-compose.yml" logs -f --tail=200 ;;
+    *)     exec docker compose -f "$APP_DIR/docker-compose.yml" logs -f --tail=200 "$1" ;;
+esac

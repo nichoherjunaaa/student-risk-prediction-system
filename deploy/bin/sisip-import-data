@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Memindahkan data dari server Sisip lama (database, model, berkas unggahan).
+# File export dibuat di server lama dengan deploy/export-data-lama.sh.
+# Pakai: sudo sisip-import-data /tmp/sisip-data-export.tar.gz
+# Data di server ini sekarang DIGANTI (dibackup dulu otomatis).
+set -Eeuo pipefail
+# shellcheck source=../lib/common.sh
+. /usr/local/lib/sisip/common.sh
+butuh_root
+muat_conf
+
+[[ $# -ge 1 && -f $1 ]] || mati "Pakai: sudo sisip-import-data <sisip-data-export.tar.gz>"
+FILE=$(readlink -f "$1")
+ISI=$(tar -tzf "$FILE") || mati "$FILE bukan arsip .tar.gz yang valid."
+grep -qx 'sisip_database.db' <<< "$ISI" || mati "$FILE tidak berisi sisip_database.db."
+info "Isi paket: $(cut -d/ -f1 <<< "$ISI" | sort -u | paste -sd' ' -)"
+
+read -rp "Data Sisip di server ini akan DIGANTI dengan isi paket. Ketik YA: " jawab
+[[ $jawab == YA ]] || mati "Dibatalkan."
+
+langkah "Backup kondisi sekarang"
+"$(dirname "$0")/sisip-backup"
+
+langkah "Import"
+dc stop backend
+docker run --rm -i -v "$SISIP_VOLUME:/data" --entrypoint sh sisip-backend:latest -c '
+    set -e
+    mkdir -p /tmp/in && tar -xzf - -C /tmp/in
+    cp /tmp/in/sisip_database.db /data/sisip_database.db
+    rm -f /data/sisip_database.db-wal /data/sisip_database.db-shm /data/sisip_database.db-journal
+    for d in saved_models files; do
+        if [ -d "/tmp/in/$d" ]; then mkdir -p "/data/$d" && cp -a "/tmp/in/$d/." "/data/$d/"; fi
+    done' < "$FILE"
+dc start backend
+tunggu_sehat 300 || mati "Aplikasi tidak sehat setelah import: sudo sisip-logs"
+
+db_py <<'PY'
+n = dict(c.execute("SELECT role, COUNT(*) FROM users WHERE deleted_at IS NULL GROUP BY role").fetchall())
+m = c.execute("SELECT COUNT(*) FROM model_registry").fetchone()[0]
+print(f"    Pengguna aktif per role: {n}")
+print(f"    Model terdaftar: {m}")
+PY
+ok "Import selesai. Login admin sekarang memakai akun admin dari server lama."

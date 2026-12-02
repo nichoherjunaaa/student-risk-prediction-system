@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Backup database, model, dan berkas unggahan Sisip ke /var/backups/sisip.
+# Dijalankan otomatis tiap hari 01:30 (/etc/cron.d/sisip); backup > 14 hari dihapus.
+# Pakai: sudo sisip-backup
+set -Eeuo pipefail
+# shellcheck source=../lib/common.sh
+. /usr/local/lib/sisip/common.sh
+butuh_root
+muat_conf
+
+docker inspect -f '{{.State.Running}}' sisip-backend 2>/dev/null | grep -q true || mati "Container sisip-backend tidak berjalan."
+install -d -m 700 "$SISIP_BACKUP_DIR"
+STAMP=$(date +%F_%H%M%S)
+
+# 1. Database: salinan konsisten walau aplikasi sedang dipakai (SQLite online backup)
+db_py <<'PY'
+d = sqlite3.connect('/tmp/sisip-backup.db')
+c.backup(d)
+d.close()
+PY
+docker cp -q sisip-backend:/tmp/sisip-backup.db "$SISIP_BACKUP_DIR/sisip_database-$STAMP.db"
+docker exec sisip-backend rm -f /tmp/sisip-backup.db
+
+# 2. Model terlatih + berkas mahasiswa yang diunggah BAPSI
+ISI=$(docker exec sisip-backend sh -c 'cd /data && ls -d saved_models files 2>/dev/null' | tr '\n' ' ')
+if [[ -n ${ISI// /} ]]; then
+    # shellcheck disable=SC2086
+    docker exec sisip-backend tar -czf - -C /data $ISI > "$SISIP_BACKUP_DIR/sisip_data-$STAMP.tar.gz"
+fi
+
+# 3. Konfigurasi (berisi secret)
+install -m 600 "$ENV_FILE" "$SISIP_BACKUP_DIR/sisip_env-$STAMP"
+
+chmod 600 "$SISIP_BACKUP_DIR"/sisip_* 2>/dev/null || true
+find "$SISIP_BACKUP_DIR" -maxdepth 1 -name 'sisip_*' -type f -mtime +14 -delete
+
+echo "$(date '+%F %T') backup selesai:"
+ls -lh "$SISIP_BACKUP_DIR"/sisip_*"$STAMP"* | awk '{print "    " $5 "\t" $9}'
+echo "    Total folder backup: $(du -sh "$SISIP_BACKUP_DIR" | cut -f1)"

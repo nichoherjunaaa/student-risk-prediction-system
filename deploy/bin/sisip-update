@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# Memperbarui aplikasi dari paket kode baru (dibuat di laptop dengan deploy/bundle.sh).
+# Pakai: sudo sisip-update /tmp/sisip-bundle.tar.gz
+#        sudo sisip-update --rollback          -> kembali ke versi sebelum update terakhir
+# Database dan model tidak tersentuh (ada di volume Docker). Backup dibuat dulu.
+set -Eeuo pipefail
+# shellcheck source=../lib/common.sh
+. /usr/local/lib/sisip/common.sh
+butuh_root
+muat_conf
+
+[[ $# -ge 1 ]] || mati "Pakai: sudo sisip-update <sisip-bundle.tar.gz>   atau   sudo sisip-update --rollback"
+PREV="$APP_DIR.prev"
+NEW="$APP_DIR.new"
+
+pasang_ulang_perintah() {
+    install -m 644 "$APP_DIR/deploy/lib/common.sh" /usr/local/lib/sisip/common.sh
+    local f
+    for f in "$APP_DIR"/deploy/bin/sisip-*; do install -m 755 "$f" "/usr/local/bin/$(basename "$f")"; done
+}
+
+build_jalan() {
+    langkah "Build & jalankan"
+    dc build
+    dc up -d --remove-orphans
+    tunggu_sehat 300
+}
+
+if [[ $1 == --rollback ]]; then
+    [[ -d $PREV ]] || mati "Tidak ada versi sebelumnya ($PREV)."
+    langkah "Rollback ke versi sebelumnya"
+    mv "$APP_DIR" "$APP_DIR.rollback-tmp"
+    mv "$PREV" "$APP_DIR"
+    mv "$APP_DIR.rollback-tmp" "$PREV"
+    build_jalan || mati "Aplikasi tidak sehat setelah rollback: sudo sisip-logs"
+    pasang_ulang_perintah
+    ok "Rollback selesai ($(cat "$APP_DIR/BUNDLE_INFO" 2>/dev/null | head -n1 || echo 'versi sebelumnya'))"
+    exit 0
+fi
+
+BUNDLE=$1
+[[ -f $BUNDLE ]] || mati "File tidak ditemukan: $BUNDLE"
+
+langkah "Membuka paket $BUNDLE"
+rm -rf "$NEW"
+mkdir -p "$NEW"
+tar -xzf "$BUNDLE" -C "$NEW"
+[[ -f $NEW/docker-compose.yml && -d $NEW/backend && -d $NEW/frontend ]] || { rm -rf "$NEW"; mati "Paket tidak berisi aplikasi Sisip."; }
+info "Versi baru: $(head -n1 "$NEW/BUNDLE_INFO" 2>/dev/null || echo '?')"
+install -m 600 "$ENV_FILE" "$NEW/.env"
+
+langkah "Backup sebelum update"
+"$(dirname "$0")/sisip-backup"
+
+rm -rf "$PREV"
+mv "$APP_DIR" "$PREV"
+mv "$NEW" "$APP_DIR"
+# Server dengan Jenkins: folder aplikasi harus tetap milik user jenkins.
+if id jenkins >/dev/null 2>&1; then
+    chown -R jenkins:jenkins "$APP_DIR"
+    warn "Jenkins terpasang: perubahan ini akan tertimpa deploy Jenkins berikutnya dari GitHub main."
+fi
+
+if build_jalan; then
+    pasang_ulang_perintah
+    docker image prune -f >/dev/null
+    ok "Update selesai. Versi lama disimpan di $PREV (sudo sisip-update --rollback)"
+else
+    warn "Versi baru tidak sehat. Log terakhir:"
+    dc logs --tail=60 backend || true
+    langkah "Otomatis kembali ke versi sebelumnya"
+    mv "$APP_DIR" "$APP_DIR.gagal"
+    mv "$PREV" "$APP_DIR"
+    mv "$APP_DIR.gagal" "$PREV"
+    build_jalan || mati "Versi lama juga tidak sehat. Cek: sudo sisip-logs"
+    mati "Update dibatalkan; aplikasi kembali ke versi lama. Versi gagal ada di $PREV."
+fi

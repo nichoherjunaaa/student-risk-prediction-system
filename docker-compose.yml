@@ -7,6 +7,8 @@ services:
     container_name: sisip-backend
     restart: unless-stopped
     environment:
+      # Waktu yang dicatat aplikasi (riwayat, audit SSO) memakai WIB, bukan UTC.
+      TZ: ${SISIP_TZ:-Asia/Jakarta}
       SISIP_DATA_DIR: /data
       SISIP_DB_FILE: /data/sisip_database.db
       SISIP_MODEL_DIR: /data/saved_models

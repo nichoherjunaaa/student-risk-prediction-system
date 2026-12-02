@@ -92,3 +92,6 @@ e2e-screenshots/
 docs/
 CONTRIBUTING.md
 PANDUAN_SERVER.md
+
+# File kunci LibreOffice saat Excel sedang dibuka
+.~lock.*

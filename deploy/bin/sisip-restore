@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Mengembalikan database (dan model + berkas) dari backup sisip-backup.
+# Pakai: sudo sisip-restore                    -> tampilkan daftar backup
+#        sudo sisip-restore <TANGGAL_JAM>      -> mis. sudo sisip-restore 2026-12-01_013000
+# Sebelum restore, kondisi sekarang dibackup dulu.
+set -Eeuo pipefail
+# shellcheck source=../lib/common.sh
+. /usr/local/lib/sisip/common.sh
+butuh_root
+muat_conf
+
+if [[ $# -lt 1 ]]; then
+    echo "Backup yang tersedia (pakai: sudo sisip-restore <TANGGAL_JAM>):"
+    ls -1t "$SISIP_BACKUP_DIR"/sisip_database-*.db 2>/dev/null \
+        | sed -E 's#.*/sisip_database-(.*)\.db#    \1#' || echo "    (belum ada)"
+    exit 0
+fi
+
+STAMP=$1
+DB="$SISIP_BACKUP_DIR/sisip_database-$STAMP.db"
+DATA="$SISIP_BACKUP_DIR/sisip_data-$STAMP.tar.gz"
+[[ -f $DB ]] || mati "Tidak ada $DB. Jalankan 'sudo sisip-restore' tanpa argumen untuk melihat daftar."
+
+read -rp "Kembalikan data ke kondisi $STAMP? Data setelah itu akan HILANG. Ketik YA: " jawab
+[[ $jawab == YA ]] || mati "Dibatalkan."
+
+langkah "Backup kondisi sekarang dulu"
+"$(dirname "$0")/sisip-backup"
+
+langkah "Restore $STAMP"
+dc stop backend
+args=(-v "$SISIP_VOLUME:/data" -v "$SISIP_BACKUP_DIR:/b:ro")
+docker run --rm "${args[@]}" --entrypoint sh sisip-backend:latest -c "
+    cp '/b/sisip_database-$STAMP.db' /data/sisip_database.db &&
+    rm -f /data/sisip_database.db-wal /data/sisip_database.db-shm /data/sisip_database.db-journal"
+if [[ -f $DATA ]]; then
+    docker run --rm "${args[@]}" --entrypoint sh sisip-backend:latest -c "
+        rm -rf /data/saved_models /data/files && tar -xzf '/b/sisip_data-$STAMP.tar.gz' -C /data"
+    ok "Model dan berkas dikembalikan"
+fi
+dc start backend
+tunggu_sehat 180 && ok "Restore selesai, aplikasi sehat" || mati "Aplikasi tidak sehat setelah restore: sudo sisip-logs"

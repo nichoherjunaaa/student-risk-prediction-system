@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Mematikan akun demo (wajib sebelum go-live): tidak dibuat lagi, dan akun demo
+# yang ada (NIP 900000000000000001-4) dihapus (soft delete, sama seperti menu Master Pengguna).
+# Pakai: sudo sisip-demo-off
+set -Eeuo pipefail
+# shellcheck source=../lib/common.sh
+. /usr/local/lib/sisip/common.sh
+butuh_root
+muat_conf
+
+env_set SISIP_SEED_DEMO_USERS 0
+chmod 600 "$ENV_FILE"
+dc up -d
+tunggu_sehat 300 || mati "Aplikasi tidak sehat: sudo sisip-logs"
+
+db_py <<'PY'
+import datetime
+now = datetime.datetime.now().isoformat(timespec='seconds')
+nips = ['900000000000000001', '900000000000000002', '900000000000000003', '900000000000000004']
+q = ','.join('?' * len(nips))
+ids = [r[0] for r in c.execute(f"SELECT id FROM users WHERE nip IN ({q}) AND deleted_at IS NULL", nips)]
+for i in ids:
+    c.execute("UPDATE users SET deleted_at = ? WHERE id = ?", (now, i))
+    c.execute("UPDATE batches SET deleted_at = ? WHERE user_id = ? AND deleted_at IS NULL", (now, i))
+print(f"    {len(ids)} akun demo dihapus")
+PY
+ok "Akun demo dimatikan"

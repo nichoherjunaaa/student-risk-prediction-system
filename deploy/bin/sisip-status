@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Ringkasan kondisi server dan aplikasi Sisip.
+# Pakai: sudo sisip-status
+set -Eeuo pipefail
+# shellcheck source=../lib/common.sh
+. /usr/local/lib/sisip/common.sh
+butuh_root
+muat_conf
+
+langkah "Aplikasi ($BASE_URL)"
+dc ps --format 'table {{.Name}}\t{{.Status}}\t{{.Ports}}' | sed 's/^/    /'
+h=$(curl -fsS "http://127.0.0.1:$PORT/api/health" 2>/dev/null || true)
+[[ $h == *'"ok"'* ]] && ok "Backend sehat" || warn "Backend tidak sehat: ${h:-tidak ada respons}"
+h=$(curl_lokal -fsS "$BASE_URL/api/health" 2>/dev/null || true)
+[[ $h == *'"ok"'* ]] && ok "Nginx -> aplikasi: ok" || warn "Nginx -> aplikasi gagal (sudo systemctl status nginx)"
+[[ -n $(env_get SISIP_SIA_SSO_SECRET) ]] && ok "SSO SIA: aktif" || warn "SSO SIA: mati (secret kosong)"
+[[ $(env_get SISIP_SEED_DEMO_USERS) == 0 ]] && ok "Akun demo: mati" || warn "Akun demo: AKTIF (sebelum go-live: sudo sisip-demo-off)"
+
+langkah "HTTPS"
+case $TLS in
+    http) warn "Belum HTTPS (jalankan ulang install.sh setelah domain/sertifikat siap)" ;;
+    le)   f=/etc/letsencrypt/live/$DOMAIN/fullchain.pem ;;
+    kampus) f=/etc/sisip/tls/fullchain.pem ;;
+esac
+if [[ $TLS != http ]]; then
+    akhir=$(openssl x509 -in "$f" -noout -enddate | cut -d= -f2)
+    if openssl x509 -in "$f" -noout -checkend $((30 * 86400)) >/dev/null; then
+        ok "Sertifikat berlaku sampai $akhir"
+    else
+        warn "Sertifikat habis dalam < 30 hari: $akhir"
+    fi
+fi
+
+langkah "Server"
+if chronyc -n tracking 2>/dev/null | grep -q 'Leap status *: Normal'; then
+    ok "Jam tersinkron ($(chronyc -n tracking | awk -F': ' '/System time/ {print $2}'))"
+else
+    warn "Jam TIDAK tersinkron — SSO akan ditolak 'expired'. Cek: chronyc sources -v"
+fi
+info "Waktu  : $(date '+%F %T %Z')"
+info "Disk / : $(df -h --output=used,size,pcent / | tail -n1 | awk '{print $1 " dari " $2 " (" $3 ")"}')"
+info "RAM    : $(free -h | awk '/Mem:/ {print $3 " dari " $2}'), swap $(free -h | awk '/Swap:/ {print $3 " dari " $2}')"
+docker stats --no-stream --format '    {{.Name}}: CPU {{.CPUPerc}}, RAM {{.MemUsage}}' sisip-backend sisip-frontend 2>/dev/null || true
+
+langkah "Backup terakhir"
+terakhir=$(ls -1t "$SISIP_BACKUP_DIR"/sisip_database-*.db 2>/dev/null | head -n1 || true)
+if [[ -n $terakhir ]]; then ok "$(basename "$terakhir") ($(du -h "$terakhir" | cut -f1))"; else warn "Belum ada backup (sudo sisip-backup)"; fi
+
+langkah "SSO terakhir"
+"$(dirname "$0")/sisip-sso-audit" 5 | sed 's/^/    /'

@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Menjalankan ulang aplikasi; perubahan di .env ikut terbaca.
+# Pakai: sudo sisip-restart
+set -Eeuo pipefail
+# shellcheck source=../lib/common.sh
+. /usr/local/lib/sisip/common.sh
+butuh_root
+muat_conf
+
+dc up -d --force-recreate
+tunggu_sehat 300 && ok "Aplikasi sehat" || mati "Aplikasi tidak sehat: sudo sisip-logs"

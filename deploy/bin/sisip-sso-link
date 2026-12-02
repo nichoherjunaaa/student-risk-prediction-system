@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Membuat link SSO persis seperti yang dibuat SIA, untuk dicoba di browser.
+# Pakai: sudo sisip-sso-link <NIP> [selisih_detik]
+#   selisih_detik: geser waktu link, mis. -600 untuk mencoba link kedaluwarsa.
+# Link berlaku 120 detik dan hanya sekali pakai. Buka di jendela incognito.
+set -Eeuo pipefail
+# shellcheck source=../lib/common.sh
+. /usr/local/lib/sisip/common.sh
+butuh_root
+muat_conf
+
+[[ $# -ge 1 ]] || mati "Pakai: sudo sisip-sso-link <NIP> [selisih_detik]   contoh: sudo sisip-sso-link 900000000000000002"
+SECRET=$(env_get SISIP_SIA_SSO_SECRET)
+[[ -n $SECRET ]] || mati "SISIP_SIA_SSO_SECRET kosong di $ENV_FILE; SSO mati."
+
+ID=$(norm_nip "$1")
+TS=$(( $(date -u +%s) + ${2:-0} ))
+NONCE=$(openssl rand -hex 16)
+SIG=$(sso_sign "$ID" "$TS" "$NONCE" "$SECRET")
+
+echo "${BASE_URL}/sso/sia?id=${ID}&ts=${TS}&nonce=${NONCE}&sig=${SIG}"
+echo "(berlaku sampai $(date -d "@$((TS + 120))" '+%T'), sekali pakai)" >&2

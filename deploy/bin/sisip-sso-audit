@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Menampilkan log percobaan masuk lewat SSO SIA (tabel sso_audit).
+# Pakai: sudo sisip-sso-audit [jumlah]     (default 20 baris terakhir)
+#        sudo sisip-sso-audit -f           (pantau terus, Ctrl+C untuk berhenti)
+set -Eeuo pipefail
+# shellcheck source=../lib/common.sh
+. /usr/local/lib/sisip/common.sh
+butuh_root
+muat_conf
+
+if [[ ${1-} == -f ]]; then
+    exec watch -n 2 -t "$0" 15
+fi
+
+db_py "${1:-20}" <<'PY'
+rows = c.execute("""SELECT a.at, a.sia_id, COALESCE(u.name, '-'), COALESCE(u.role, '-'), a.result
+                    FROM sso_audit a LEFT JOIN users u ON u.id = a.user_id
+                    ORDER BY a.id DESC LIMIT ?""", (int(sys.argv[1]),)).fetchall()
+arti = {
+    'ok': 'berhasil masuk',
+    'bad_request': 'parameter hilang/format salah',
+    'bad_sig': 'sig tidak cocok (secret/rumus/NIP berbeda)',
+    'expired': 'link > 120 detik (jam tidak sinkron / link lama)',
+    'replay': 'link sudah pernah dipakai',
+    'unknown_user': 'NIP tidak terdaftar di Sisip',
+    'role_blocked': 'admin harus login biasa',
+}
+print(f"{'WAKTU':19}  {'NIP DARI SIA':20}  {'NAMA':20}  {'ROLE':8}  HASIL")
+for at, nip, nama, role, res in rows:
+    print(f"{at:19}  {(nip or '')[:20]:20}  {nama[:20]:20}  {role:8}  {res} ({arti.get(res, '?')})")
+if not rows:
+    print("(belum ada percobaan SSO)")
+PY

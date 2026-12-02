@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+# Uji otomatis jalur SSO SIA -> Sisip lewat Nginx, persis seperti link dari SIA.
+# Pakai: sudo sisip-sso-test [NIP_dosen]
+#   NIP_dosen: akun non-admin yang terdaftar (default: akun demo DPA, atau akun
+#   non-admin pertama di database).
+set -Eeuo pipefail
+# shellcheck source=../lib/common.sh
+. /usr/local/lib/sisip/common.sh
+butuh_root
+muat_conf
+
+SECRET=$(env_get SISIP_SIA_SSO_SECRET)
+[[ -n $SECRET ]] || mati "SISIP_SIA_SSO_SECRET kosong di $ENV_FILE; SSO mati."
+docker inspect -f '{{.State.Running}}' sisip-backend 2>/dev/null | grep -q true || mati "Container sisip-backend tidak berjalan."
+
+NIP_DOSEN=${1:-}
+if [[ -z $NIP_DOSEN ]]; then
+    NIP_DOSEN=$(db_py <<'PY'
+r = c.execute("""SELECT nip FROM users WHERE role != 'admin' AND deleted_at IS NULL AND nip IS NOT NULL
+                 ORDER BY nip = '900000000000000002' DESC, id LIMIT 1""").fetchone()
+print(r[0] if r else '')
+PY
+)
+fi
+[[ -n $NIP_DOSEN ]] || mati "Belum ada akun non-admin. Tambahkan dosen di menu Master Pengguna, lalu: sudo sisip-sso-test <NIP>"
+NIP_DOSEN=$(norm_nip "$NIP_DOSEN")
+NIP_ADMIN=$(db_py <<'PY'
+r = c.execute("SELECT nip FROM users WHERE role = 'admin' AND deleted_at IS NULL ORDER BY id LIMIT 1").fetchone()
+print(r[0] if r else '')
+PY
+)
+
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+LULUS=0; GAGAL=0
+hasil() { # nama kondisi
+    if [[ $2 == 1 ]]; then printf '    %sPASS%s  %s\n' "$c_ok" "$c_0" "$1"; LULUS=$((LULUS + 1))
+    else printf '    %sFAIL%s  %s\n' "$c_err" "$c_0" "$1"; GAGAL=$((GAGAL + 1)); fi
+}
+link() { # id [selisih_ts] -> "id ts nonce sig"
+    local id=$1 ts nonce
+    ts=$(( $(date -u +%s) + ${2:-0} ))
+    nonce=$(openssl rand -hex 16)
+    echo "$id $ts $nonce $(sso_sign "$id" "$ts" "$nonce" "$SECRET")"
+}
+kirim() { # id ts nonce sig -> kode HTTP; badan respons di $TMP/body
+    curl_lokal -s -o "$TMP/body" -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+        -d "{\"id\":\"$1\",\"ts\":\"$2\",\"nonce\":\"$3\",\"sig\":\"$4\"}" "$BASE_URL/api/sso/sia"
+}
+pesan() { sed -n 's/.*"error": *"\([^"]*\)".*/\1/p' "$TMP/body"; }
+
+langkah "Uji SSO ke $BASE_URL (dosen: $NIP_DOSEN, admin: ${NIP_ADMIN:-tidak ada})"
+
+ID_AWAL=$(db_py <<'PY'
+print(c.execute("SELECT COALESCE(MAX(id), 0) FROM sso_audit").fetchone()[0])
+PY
+)
+
+# 1. Link valid
+read -r id ts nonce sig < <(link "$NIP_DOSEN")
+kode=$(kirim "$id" "$ts" "$nonce" "$sig")
+hasil "link valid -> 200 + token" "$([[ $kode == 200 ]] && grep -q '"token"' "$TMP/body" && echo 1)"
+# token bisa dipakai memanggil API yang butuh login
+token=$(sed -n 's/.*"token": *"\([^"]*\)".*/\1/p' "$TMP/body")
+# (401 = token ditolak; 200/403 = token sah, 403 hanya berarti role tidak berhak ke /api/history)
+kode_me=$(curl_lokal -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${token:-x}" "$BASE_URL/api/history" || true)
+hasil "token SSO diterima API (/api/history -> $kode_me)" "$([[ $kode_me == 200 || $kode_me == 403 ]] && echo 1)"
+
+# 2. Link yang sama dipakai lagi
+kode=$(kirim "$id" "$ts" "$nonce" "$sig")
+hasil "link dipakai ulang -> 401" "$([[ $kode == 401 ]] && echo 1)"
+
+# 3. sig diubah
+read -r id ts nonce sig < <(link "$NIP_DOSEN")
+ganti=0; [[ ${sig: -1} == 0 ]] && ganti=1
+kode=$(kirim "$id" "$ts" "$nonce" "${sig%?}$ganti")
+hasil "sig diubah -> 401" "$([[ $kode == 401 ]] && echo 1)"
+PESAN_A=$(pesan)
+
+# 4. NIP diganti tanpa sig baru
+read -r id ts nonce sig < <(link "$NIP_DOSEN")
+kode=$(kirim "${NIP_ADMIN:-123456789}" "$ts" "$nonce" "$sig")
+hasil "NIP diganti tanpa sig baru -> 401" "$([[ $kode == 401 ]] && echo 1)"
+
+# 5. Kedaluwarsa (dibuat 10 menit lalu)
+read -r id ts nonce sig < <(link "$NIP_DOSEN" -600)
+kode=$(kirim "$id" "$ts" "$nonce" "$sig")
+hasil "link 10 menit lalu -> 401 (kedaluwarsa)" "$([[ $kode == 401 ]] && echo 1)"
+
+# 6. NIP tidak terdaftar
+read -r id ts nonce sig < <(link "UJI$(openssl rand -hex 5 | tr '[:lower:]' '[:upper:]')")
+kode=$(kirim "$id" "$ts" "$nonce" "$sig")
+hasil "NIP tidak terdaftar -> 401" "$([[ $kode == 401 ]] && echo 1)"
+PESAN_B=$(pesan)
+
+# 7. Admin
+if [[ -n $NIP_ADMIN ]]; then
+    read -r id ts nonce sig < <(link "$NIP_ADMIN")
+    kode=$(kirim "$id" "$ts" "$nonce" "$sig")
+    hasil "akun admin -> 403 (admin wajib login biasa)" "$([[ $kode == 403 ]] && echo 1)"
+fi
+
+# 8. Format salah
+kode=$(kirim "$NIP_DOSEN" "abc" "x" "y")
+hasil "parameter tidak valid -> 400" "$([[ $kode == 400 ]] && echo 1)"
+
+# 9. Pesan penolakan seragam
+hasil "pesan penolakan seragam (\"$PESAN_A\")" "$([[ -n $PESAN_A && $PESAN_A == "$PESAN_B" ]] && echo 1)"
+
+# 10. Halaman /sso/sia dari browser
+curl_lokal -s -D "$TMP/hdr" -o "$TMP/page" "$BASE_URL/sso/sia?id=x&ts=1&nonce=x&sig=x" >/dev/null || true
+hasil "halaman /sso/sia tersedia (HTML aplikasi)" "$(grep -qi '<div id="root"' "$TMP/page" && echo 1)"
+hasil "header Referrer-Policy: no-referrer" "$(grep -qi '^referrer-policy: *no-referrer' "$TMP/hdr" && echo 1)"
+
+# 11. Tabel audit mencatat alasan yang benar
+HARAP="ok replay bad_sig bad_sig expired unknown_user"
+[[ -n $NIP_ADMIN ]] && HARAP="$HARAP role_blocked"
+HARAP="$HARAP bad_request"
+AUDIT=$(db_py "$ID_AWAL" <<'PY'
+print(' '.join(r[0] for r in c.execute("SELECT result FROM sso_audit WHERE id > ? ORDER BY id", (int(sys.argv[1]),))))
+PY
+)
+hasil "sso_audit: $AUDIT" "$([[ $AUDIT == "$HARAP" ]] && echo 1)"
+
+# 12. Jam server
+if chronyc -n tracking 2>/dev/null | grep -q 'Leap status *: Normal'; then
+    hasil "jam server tersinkron NTP (offset $(chronyc -n tracking | awk -F': ' '/System time/ {print $2}' | awk '{print $1, $2}'))" 1
+else
+    hasil "jam server tersinkron NTP (cek: chronyc tracking)" 0
+fi
+
+echo
+if (( GAGAL == 0 )); then
+    ok "Semua $LULUS uji SSO lulus."
+else
+    printf '    %s%d gagal, %d lulus.%s\n' "$c_err" "$GAGAL" "$LULUS" "$c_0"
+    exit 1
+fi
