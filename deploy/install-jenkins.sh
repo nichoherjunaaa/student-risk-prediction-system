@@ -50,7 +50,9 @@ tunggu_jenkins() {
     mati "Jenkins tidak menyala dalam 3 menit (log di atas)."
 }
 
-cli() { java -jar "$CLI_JAR" -s "http://127.0.0.1:$JPORT/" -auth "@$CRED_FILE.auth" "$@"; }
+# CLI harus memakai URL resmi Jenkins: Jenkins menolak koneksi CLI yang asalnya
+# (mis. 127.0.0.1) berbeda dengan URL yang dikonfigurasi.
+cli() { java -jar "$CLI_JAR" -s "$JURL" -auth "@$CRED_FILE.auth" "$@"; }
 
 # ---------------------------------------------------------------------------
 langkah "Java 21, rsync, Jenkins LTS"
